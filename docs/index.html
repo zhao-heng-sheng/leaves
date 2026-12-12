@@ -1,0 +1,528 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>落叶特效 · 浏览器演示</title>
+<style>
+  :root{ --ink:#f4e8d8; --dim:#c9b299; --line:rgba(255,196,120,.18); --card:rgba(28,18,11,.62); }
+  *{ box-sizing:border-box; }
+  html,body{ height:100%; margin:0; }
+  body{
+    background:#120b06; color:var(--ink); overflow:hidden;
+    font:14px/1.5 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  #stage{ position:fixed; inset:0; display:block; }
+  #panel{
+    position:fixed; top:18px; right:18px; width:286px; padding:16px 16px 12px;
+    background:var(--card); border:1px solid var(--line); border-radius:16px;
+    backdrop-filter:blur(14px) saturate(140%); -webkit-backdrop-filter:blur(14px) saturate(140%);
+    box-shadow:0 18px 60px rgba(0,0,0,.5); transition:transform .3s ease, opacity .3s ease;
+  }
+  #panel.hidden{ transform:translateX(calc(100% + 26px)); opacity:0; }
+  h1{ font-size:16px; margin:0 0 2px; letter-spacing:.4px; font-weight:600; }
+  .sub{ color:var(--dim); font-size:12px; margin-bottom:12px; }
+  .row{ display:grid; grid-template-columns:1fr auto; align-items:center; gap:6px 8px; margin:9px 0; }
+  .row label{ font-size:12px; color:var(--dim); }
+  .row output{ font-variant-numeric:tabular-nums; font-size:12px; color:#ffc478; }
+  input[type=range]{ grid-column:1 / -1; -webkit-appearance:none; height:4px; border-radius:2px;
+    background:linear-gradient(90deg,#ffb45e33,#ffb45e11); outline:none; }
+  input[type=range]::-webkit-slider-thumb{ -webkit-appearance:none; width:14px; height:14px; border-radius:50%;
+    background:radial-gradient(circle at 35% 30%,#ffd79a,#e8862c 70%); box-shadow:0 0 0 3px rgba(255,160,60,.16); cursor:pointer; }
+  .themes{ display:flex; gap:8px; margin-top:6px; }
+  .swatch{ flex:1; height:26px; border-radius:9px; border:1px solid rgba(255,255,255,.14); cursor:pointer; position:relative; }
+  .swatch[aria-pressed=true]{ outline:2px solid #ffc478; outline-offset:2px; }
+  .toggles{ display:flex; gap:8px; margin-top:12px; }
+  .chip{ flex:1; padding:7px 0; text-align:center; font-size:12px; color:var(--dim); cursor:pointer;
+    border:1px solid var(--line); border-radius:10px; user-select:none; transition:.2s; }
+  .chip[aria-pressed=true]{ color:#20130a; background:linear-gradient(180deg,#ffcf8a,#e88b32); border-color:transparent; }
+  #hint{ position:fixed; left:20px; bottom:16px; color:rgba(244,232,216,.42); font-size:12px; letter-spacing:.3px; }
+  #toggle{ position:fixed; top:18px; right:18px; z-index:2; width:38px; height:38px; border-radius:12px;
+    display:none; place-items:center; background:var(--card); border:1px solid var(--line); color:var(--ink); cursor:pointer; }
+  @media (max-width:640px){
+    #panel{ top:auto; bottom:14px; left:14px; right:14px; width:auto; }
+    #toggle{ display:grid; }
+    #hint{ display:none; }
+  }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<button id="toggle" aria-label="设置">☰</button>
+<aside id="panel">
+  <h1>落叶特效</h1>
+  <div class="sub">浏览器演示版 · 桌面版为原生 GPU 分层窗口</div>
+  <div class="row"><label for="dens">落叶密度</label><output id="densO"></output>
+    <input id="dens" type="range" min="80" max="900" step="10"></div>
+  <div class="row"><label for="spd">下落速度</label><output id="spdO"></output>
+    <input id="spd" type="range" min="1" max="5" step="1"></div>
+  <div class="row"><label for="wind">风力</label><output id="windO"></output>
+    <input id="wind" type="range" min="0" max="100" step="2"></div>
+  <div class="row"><label for="size">叶片大小</label><output id="sizeO"></output>
+    <input id="size" type="range" min="1" max="6" step="1"></div>
+  <div class="row"><label for="pile">地面积叶</label><output id="pileO"></output>
+    <input id="pile" type="range" min="0" max="100" step="2"></div>
+  <div class="row"><label for="spin">旋转速度</label><output id="spinO"></output>
+    <input id="spin" type="range" min="0" max="100" step="2"></div>
+  <div class="themes" id="themes"></div>
+  <div class="toggles">
+    <div class="chip" id="tumble" aria-pressed="true">翻转飘落</div>
+    <div class="chip" id="react" aria-pressed="true">鼠标扰动</div>
+  </div>
+</aside>
+<div id="hint">拖动画面或移动鼠标可以拨开叶子 · 右键/按钮切换参数面板</div>
+<script>
+(function(){
+  'use strict';
+  const cv = document.getElementById('stage');
+  const ctx = cv.getContext('2d', { alpha:true });
+  const DPR = Math.min(2, window.devicePixelRatio || 1);
+  let W = 0, H = 0;
+
+  const THEMES = [
+    { name:'秋金', bg:['#150d07','#2f1e0f','#553515'], pal:['#e08a2e','#f2b64a','#c8551f','#a83f18'], pileTop:'#c4712c', pileBot:'#3a1f0e', vein:'rgba(96,44,10,.5)' },
+    { name:'新绿', bg:['#08120b','#12261a','#1d3a22'], pal:['#6fae4b','#94c95c','#4d8a3a','#c8d96a'], pileTop:'#5f9a44', pileBot:'#14301c', vein:'rgba(20,60,24,.45)' },
+    { name:'枯黄', bg:['#14110b','#282214','#463a1e'], pal:['#c9a144','#dfbb63','#a98a35','#8a6d28'], pileTop:'#b0913f', pileBot:'#332a13', vein:'rgba(70,54,14,.45)' },
+    { name:'霜白', bg:['#0a1014','#16222a','#27404c'], pal:['#b9d3d8','#d7e7e9','#8fb2bb','#e8f3f4'], pileTop:'#9fbcc3', pileBot:'#1c3238', vein:'rgba(48,80,88,.4)' },
+    { name:'暮紫', bg:['#0e0a14','#1e1428','#38253f'], pal:['#a06fb5','#c190d0','#7a4f91','#d7b0e0'], pileTop:'#8e5fa3', pileBot:'#251630', vein:'rgba(56,24,68,.45)' }
+  ];
+  const KINDS = 6; // maple, ginkgo, plane, willow, oak, heart
+
+  const P = {
+    density: 240, speed: 3, wind: 26, size: 3, pile: 55, spin: 55,
+    theme: 0, tumble: true, react: true
+  };
+
+  // ---------- leaf textures ----------
+  function leafPath(kind, g){
+    const R = 58;
+    g.beginPath();
+    if (kind === 0){ // maple: five deep lobes, classic silhouette
+      g.moveTo(0, R * .94);
+      g.bezierCurveTo(-R * .16, R * .74, -R * .30, R * .58, -R * .34, R * .40);
+      g.bezierCurveTo(-R * .58, R * .34, -R * .80, R * .26, -R * .94, R * .04);
+      g.bezierCurveTo(-R * .64, -R * .04, -R * .48, -R * .10, -R * .38, -R * .18);
+      g.bezierCurveTo(-R * .56, -R * .36, -R * .58, -R * .58, -R * .44, -R * .76);
+      g.bezierCurveTo(-R * .24, -R * .60, -R * .10, -R * .50, 0, -R * .48);
+      g.bezierCurveTo(R * .10, -R * .50, R * .24, -R * .60, R * .44, -R * .76);
+      g.bezierCurveTo(R * .58, -R * .58, R * .56, -R * .36, R * .38, -R * .18);
+      g.bezierCurveTo(R * .48, -R * .10, R * .64, -R * .04, R * .94, R * .04);
+      g.bezierCurveTo(R * .80, R * .26, R * .58, R * .34, R * .34, R * .40);
+      g.bezierCurveTo(R * .30, R * .58, R * .16, R * .74, 0, R * .94);
+      g.closePath();
+    } else if (kind === 1){ // ginkgo: fan with a notched top
+      g.moveTo(0, R * .74);
+      g.bezierCurveTo(-R * .30, R * .60, -R * .78, R * .30, -R * .86, -R * .28);
+      g.bezierCurveTo(-R * .50, -R * .74, -R * .18, -R * .64, 0, -R * .52);
+      g.bezierCurveTo(R * .18, -R * .64, R * .50, -R * .74, R * .86, -R * .28);
+      g.bezierCurveTo(R * .78, R * .30, R * .30, R * .60, 0, R * .74);
+      g.closePath();
+    } else if (kind === 2){ // plane: three broad lobes
+      g.moveTo(0, R * .92);
+      g.bezierCurveTo(-R * .20, R * .72, -R * .34, R * .50, -R * .40, R * .22);
+      g.bezierCurveTo(-R * .66, R * .16, -R * .90, -R * .04, -R * .92, -R * .34);
+      g.bezierCurveTo(-R * .62, -R * .34, -R * .40, -R * .28, -R * .26, -R * .22);
+      g.bezierCurveTo(-R * .30, -R * .48, -R * .20, -R * .74, 0, -R * .86);
+      g.bezierCurveTo(R * .20, -R * .74, R * .30, -R * .48, R * .26, -R * .22);
+      g.bezierCurveTo(R * .40, -R * .28, R * .62, -R * .34, R * .92, -R * .34);
+      g.bezierCurveTo(R * .90, -R * .04, R * .66, R * .16, R * .40, R * .22);
+      g.bezierCurveTo(R * .34, R * .50, R * .20, R * .72, 0, R * .92);
+      g.closePath();
+    } else if (kind === 3){ // willow: long narrow
+      g.moveTo(0, -R * .96);
+      g.bezierCurveTo(R * .30, -R * .50, R * .30, R * .20, R * .10, R * .80);
+      g.bezierCurveTo(R * .06, R * .92, -R * .06, R * .92, -R * .10, R * .80);
+      g.bezierCurveTo(-R * .30, R * .20, -R * .30, -R * .50, 0, -R * .96);
+      g.closePath();
+    } else if (kind === 4){ // oak: rounded wavy lobes
+      g.moveTo(0, R * .94);
+      g.bezierCurveTo(-R * .34, R * .82, -R * .48, R * .58, -R * .42, R * .38);
+      g.bezierCurveTo(-R * .66, R * .34, -R * .78, R * .12, -R * .64, -R * .06);
+      g.bezierCurveTo(-R * .78, -R * .22, -R * .66, -R * .46, -R * .42, -R * .50);
+      g.bezierCurveTo(-R * .34, -R * .72, -R * .12, -R * .84, 0, -R * .86);
+      g.bezierCurveTo(R * .12, -R * .84, R * .34, -R * .72, R * .42, -R * .50);
+      g.bezierCurveTo(R * .66, -R * .46, R * .78, -R * .22, R * .64, -R * .06);
+      g.bezierCurveTo(R * .78, R * .12, R * .66, R * .34, R * .42, R * .38);
+      g.bezierCurveTo(R * .48, R * .58, R * .34, R * .82, 0, R * .94);
+      g.closePath();
+    } else { // heart leaf
+      g.moveTo(0, R * .88);
+      g.bezierCurveTo(-R * .92, R * .12, -R * .74, -R * .88, 0, -R * .36);
+      g.bezierCurveTo(R * .74, -R * .88, R * .92, R * .12, 0, R * .88);
+      g.closePath();
+    }
+  }
+  const texCache = new Map();
+  function leafTexture(kind, themeIdx){
+    const key = kind + ':' + themeIdx;
+    if (texCache.has(key)) return texCache.get(key);
+    const S = 128, c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    g.translate(S/2, S/2);
+    const th = THEMES[themeIdx];
+    const grad = g.createLinearGradient(0, -S/2, 0, S/2);
+    grad.addColorStop(0, th.pal[1]);
+    grad.addColorStop(.55, th.pal[0]);
+    grad.addColorStop(1, th.pal[2]);
+    leafPath(kind, g);
+    g.fillStyle = grad;
+    g.fill();
+    g.strokeStyle = 'rgba(60,26,6,.35)';
+    g.lineWidth = 2.0;
+    g.stroke();
+    // midrib + side veins
+    g.strokeStyle = th.vein;
+    g.lineWidth = 2.0;
+    g.beginPath();
+    g.moveTo(0, R0(kind)); g.lineTo(0, -R0(kind) * .82);
+    g.stroke();
+    for (let i = 0; i < 5; i++){
+      const y = -R0(kind) * .6 + i * R0(kind) * .28;
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(18 + i * 2, y + 12);
+      g.moveTo(0, y);
+      g.lineTo(-18 - i * 2, y + 12);
+      g.stroke();
+    }
+    // specular sheen
+    const sheen = g.createLinearGradient(-40, -50, 30, 40);
+    sheen.addColorStop(0, 'rgba(255,255,255,.22)');
+    sheen.addColorStop(.4, 'rgba(255,255,255,0)');
+    leafPath(kind, g);
+    g.fillStyle = sheen;
+    g.fill();
+    texCache.set(key, c);
+    return c;
+  }
+  function R0(kind){ return kind === 3 ? 56 : 50; }
+
+  // ---------- world state ----------
+  const leaves = [];
+  const decor = [];      // leaves resting on the drift, drawn once each
+  let pile = [];         // per column height (px)
+  let pileTarget = 0;
+  const COLW = 9;
+  let cols = 0;
+  let mx = -999, my = -999, pmx = -999, pmy = -999, mouseSpeed = 0;
+  let gust = 0, gustTarget = 0, gustTimer = 0;
+  let last = performance.now(), acc = 0;
+
+  function resize(){
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    cols = Math.max(2, Math.ceil(W / COLW));
+    pile = new Array(cols).fill(0);
+    pileTarget = H * 0.16 * (0.15 + 1.05 * P.pile / 100) * 0.62;
+    decor.length = 0;
+    for (let i = 0; i < Math.min(150, cols); i++){
+      decor.push({
+        x: Math.random() * W, kind: (Math.random() * KINDS) | 0,
+        size: 6 + Math.random() * 9, rot: Math.random() * 6.28,
+        off: 0.1 + Math.random() * 0.85, alpha: .55 + Math.random() * .4
+      });
+    }
+    seedLeaves();
+    // warm up so the drift is already there on first paint
+    for (let i = 0; i < 300; i++) update(1 / 60);
+  }
+
+  function leafCount(){ return Math.round(P.density * (W * H) / 1000000 * 1.8); }
+
+  function seedLeaves(){
+    const want = Math.min(1400, leafCount());
+    while (leaves.length > want) leaves.pop();
+    while (leaves.length < want){
+      leaves.push(newLeaf(Math.random() * H));
+    }
+  }
+
+  function newLeaf(y){
+    return {
+      x: Math.random() * W,
+      y: y === undefined ? -30 - Math.random() * 80 : y,
+      depth: Math.random(),
+      kind: (Math.random() * KINDS) | 0,
+      size: (10 + P.size * 5) * (0.5 + 1.1 * Math.random()),
+      vy: 16 + 30 * Math.random(),
+      phase: Math.random() * 6.28,
+      swayF: 0.6 + Math.random() * 1.1,
+      rot: Math.random() * 6.28,
+      spin: (Math.random() - .5) * 2.6,
+      flip: Math.random() * 6.28,
+      alpha: 1, dying: false
+    };
+  }
+
+  function update(dt){
+    // gust envelope
+    gustTimer -= dt;
+    if (gustTimer <= 0){ gustTimer = 1.6 + Math.random() * 3.4; gustTarget = Math.random(); }
+    gust += (gustTarget - gust) * Math.min(1, dt * 1.6);
+    const windBase = (P.wind / 100) * 34;
+    const wind = windBase + gust * (P.wind / 100) * 52;
+
+    for (let i = 0; i < leaves.length; i++){
+      const l = leaves[i];
+      const d = l.depth;
+      const fall = (P.speed / 3) * (1.15 - 0.5 * d);
+      l.y += l.vy * fall * dt;
+      const sway = Math.sin(l.phase + performance.now() * 0.0004 * l.swayF) * (10 + 16 * (1 - d));
+      l.x += (wind * (0.5 + 0.8 * d) + sway) * dt;
+      l.phase += dt * l.swayF;
+      if (P.tumble){
+        l.rot += l.spin * (P.spin / 55) * dt;
+        l.flip += dt * (1.6 + 2.4 * (P.spin / 100));
+      }
+      if (P.react && mouseSpeed > 40 && Math.abs(l.x - mx) < 90 && Math.abs(l.y - my) < 90){
+        const dx = l.x - mx, dy = l.y - my;
+        const dl = Math.hypot(dx, dy) || 1;
+        l.x += (dx / dl) * 220 * dt;
+        l.y += (dy / dl) * 120 * dt;
+        l.phase += dt * 4;
+      }
+      // ground contact
+      const cx = Math.min(cols - 1, Math.max(0, Math.floor(l.x / COLW)));
+      const ground = H - pile[cx];
+      if (l.y > ground - 2 && P.pile > 0){
+        pile[cx] = Math.min(pileTarget, pile[cx] + 1.15 * (l.size / 22));
+        settle(l, cx);
+      }
+      if (l.y > H + 60 || l.x < -80 || l.x > W + 80) revive(l);
+    }
+    relaxPile(dt);
+    if (Math.floor(performance.now() / 700) % 7 === 0) seedLeaves();
+  }
+
+  function settle(l, cx){
+    for (let o = -2; o <= 2; o++){
+      const j = cx + o;
+      if (j >= 0 && j < cols) pile[j] = Math.min(pileTarget, pile[j] + (3 - Math.abs(o)) * 0.28);
+    }
+    l.dying = true;
+  }
+
+  function relaxPile(dt){
+    if (P.pile <= 0) return;
+    for (let i = 1; i < cols; i++){
+      const diff = pile[i - 1] - pile[i];
+      if (Math.abs(diff) > 0.4){
+        const move = diff * 0.28 * Math.min(1, dt * 8);
+        pile[i - 1] -= move * .5;
+        pile[i] += move * .5;
+      }
+    }
+    if (P.react && mouseSpeed > 60){
+      const c = Math.floor(mx / COLW);
+      for (let o = -3; o <= 3; o++){
+        const j = c + o;
+        if (j >= 0 && j < cols) pile[j] = Math.max(0, pile[j] - (3 - Math.abs(o)) * mouseSpeed * 0.0006);
+      }
+    }
+  }
+
+  function revive(l){
+    l.x = Math.random() * W;
+    l.y = -40 - Math.random() * 120;
+    l.kind = (Math.random() * KINDS) | 0;
+    l.depth = Math.random();
+    l.size = (7 + P.size * 4.6) * (0.55 + 1.15 * Math.random());
+    l.alpha = 1;
+    l.dying = false;
+    l.rot = Math.random() * 6.28;
+    l.flip = Math.random() * 6.28;
+  }
+
+  // ---------- draw ----------
+  function drawPile(){
+    if (P.pile <= 0) return;
+    const th = THEMES[P.theme];
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    for (let i = 0; i < cols; i++){
+      const x = i * COLW;
+      const y = H - pile[i] - Math.sin(x * .045 + 1.4) * 2;
+      ctx.lineTo(x, y + 3);
+    }
+    ctx.lineTo(W, H);
+    ctx.closePath();
+    const g = ctx.createLinearGradient(0, H - pileTarget, 0, H);
+    g.addColorStop(0, hexA(th.pal[1], .92));
+    g.addColorStop(.32, hexA(th.pal[0], .96));
+    g.addColorStop(.72, th.pileBot);
+    g.addColorStop(1, shade(th.pileBot, .72));
+    ctx.fillStyle = g;
+    ctx.fill();
+    // top rim highlight
+    ctx.beginPath();
+    for (let i = 0; i < cols; i++){
+      const x = i * COLW;
+      const y = H - pile[i] - Math.sin(x * .045 + 1.4) * 2;
+      i === 0 ? ctx.moveTo(x, y) : ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = 'rgba(255,214,158,.48)';
+    ctx.lineWidth = 1.3;
+    ctx.stroke();
+    // loose leaves lying on the drift
+    for (const d of decor){
+      const ci = Math.min(cols - 1, Math.max(0, Math.floor(d.x / COLW)));
+      const surf = H - pile[ci];
+      const y = surf + 2 + d.off * Math.max(0, pile[ci] - 3);
+      const t = leafTexture(d.kind, P.theme);
+      const s = d.size;
+      ctx.save();
+      ctx.translate(d.x, y);
+      ctx.rotate(d.rot);
+      ctx.scale(1, .78 + .34 * Math.abs(Math.cos(d.rot)));
+      ctx.globalAlpha = d.alpha;
+      ctx.drawImage(t, -s/2, -s/2, s, s);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawLeaves(){
+    const sorted = leaves.slice().sort((a, b) => a.depth - b.depth);
+    for (const l of sorted){
+      const t = leafTexture(l.kind, P.theme);
+      const s = Math.max(16, l.size * (0.7 + 0.6 * l.depth));
+      const flip = Math.abs(Math.cos(l.flip));
+      ctx.save();
+      ctx.translate(l.x, l.y);
+      ctx.rotate(l.rot);
+      ctx.scale(0.45 + 0.55 * flip, 0.9 + 0.1 * flip);
+      ctx.globalAlpha = 0.55 + 0.45 * l.depth;
+      ctx.drawImage(t, -s/2, -s/2, s, s);
+      ctx.restore();
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawBackdrop(){
+    const th = THEMES[P.theme];
+    const g = ctx.createLinearGradient(0, 0, 0, H);
+    g.addColorStop(0, th.bg[0]);
+    g.addColorStop(.55, th.bg[1]);
+    g.addColorStop(1, th.bg[2]);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, H);
+    // soft light from above, like a window
+    const r = ctx.createRadialGradient(W * .5, -H * .3, 0, W * .5, -H * .3, H * 1.15);
+    r.addColorStop(0, 'rgba(255,220,170,.13)');
+    r.addColorStop(1, 'rgba(255,220,170,0)');
+    ctx.fillStyle = r;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  function shade(hex, k){
+    const n = parseInt(hex.slice(1), 16);
+    const r = ((n >> 16) & 255) * k, g = ((n >> 8) & 255) * k, b = (n & 255) * k;
+    return `rgb(${r|0},${g|0},${b|0})`;
+  }
+
+  function hexA(hex, a){
+    const n = parseInt(hex.slice(1), 16);
+    return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+  }
+
+  function frame(now){
+    const dtRaw = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    acc += dtRaw;
+    // fixed 1/60 step, at most 3 steps per frame
+    let steps = 0;
+    while (acc >= 1/60 && steps < 3){ update(1/60); acc -= 1/60; steps++; }
+    if (steps === 0) update(0);
+    mouseSpeed *= 0.86;
+    drawBackdrop();
+    drawPile();
+    drawLeaves();
+    requestAnimationFrame(frame);
+  }
+
+  // ---------- input ----------
+  function pointer(e){
+    const t = e.touches ? e.touches[0] : e;
+    pmx = mx; pmy = my;
+    mx = t.clientX; my = t.clientY;
+    const dx = mx - pmx, dy = my - pmy;
+    if (pmx > -900) mouseSpeed = Math.min(900, Math.hypot(dx, dy) * 60);
+  }
+  cv.addEventListener('pointermove', pointer);
+  cv.addEventListener('touchmove', function(e){ pointer(e); e.preventDefault(); }, { passive:false });
+  cv.addEventListener('pointerleave', function(){ mx = my = -999; });
+
+  // ---------- panel ----------
+  const els = {
+    dens: document.getElementById('dens'), spd: document.getElementById('spd'),
+    wind: document.getElementById('wind'), size: document.getElementById('size'),
+    pile: document.getElementById('pile'), spin: document.getElementById('spin')
+  };
+  const outs = {
+    dens: document.getElementById('densO'), spd: document.getElementById('spdO'),
+    wind: document.getElementById('windO'), size: document.getElementById('sizeO'),
+    pile: document.getElementById('pileO'), spin: document.getElementById('spinO')
+  };
+  const bind = {
+    dens: ['density', v => v + ' 片'], spd: ['speed', v => v + ' 档'],
+    wind: ['wind', v => v + '%'], size: ['size', v => v + ' 级'],
+    pile: ['pile', v => v + '%'], spin: ['spin', v => v + '%']
+  };
+  Object.keys(els).forEach(k => {
+    const el = els[k], [prop, fmt] = bind[k];
+    el.value = P[prop]; outs[k].textContent = fmt(P[prop]);
+    el.addEventListener('input', function(){
+      P[prop] = +el.value;
+      outs[k].textContent = fmt(P[prop]);
+      if (prop === 'pile'){
+        pileTarget = H * 0.16 * (0.15 + 1.05 * P.pile / 100) * 0.62;
+        if (P.pile === 0) pile.fill(0);
+      }
+      if (prop === 'density') seedLeaves();
+      if (prop === 'size') leaves.forEach(reviveSize);
+    });
+  });
+  function reviveSize(l){ l.size = (10 + P.size * 5) * (0.5 + 1.1 * Math.random()); }
+
+  const themesBox = document.getElementById('themes');
+  THEMES.forEach((t, i) => {
+    const b = document.createElement('div');
+    b.className = 'swatch';
+    b.style.background = `linear-gradient(135deg,${t.pal[0]},${t.pal[2]})`;
+    b.title = t.name;
+    b.setAttribute('aria-pressed', String(i === P.theme));
+    b.addEventListener('click', () => {
+      P.theme = i;
+      [...themesBox.children].forEach((c, j) => c.setAttribute('aria-pressed', String(j === i)));
+    });
+    themesBox.appendChild(b);
+  });
+
+  const tumble = document.getElementById('tumble');
+  tumble.addEventListener('click', () => {
+    P.tumble = !P.tumble;
+    tumble.setAttribute('aria-pressed', String(P.tumble));
+  });
+  const react = document.getElementById('react');
+  react.addEventListener('click', () => {
+    P.react = !P.react;
+    react.setAttribute('aria-pressed', String(P.react));
+  });
+
+  const panel = document.getElementById('panel');
+  const toggle = document.getElementById('toggle');
+  toggle.addEventListener('click', () => panel.classList.toggle('hidden'));
+  window.addEventListener('keydown', e => { if (e.key === 'h' || e.key === 'H') panel.classList.toggle('hidden'); });
+
+  window.addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
