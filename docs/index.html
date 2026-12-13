@@ -88,9 +88,10 @@
     { name:'暮紫', bg:['#0e0a14','#1e1428','#38253f'], pal:['#a06fb5','#c190d0','#7a4f91','#d7b0e0'], pileTop:'#8e5fa3', pileBot:'#251630', vein:'rgba(56,24,68,.45)' }
   ];
   const KINDS = 6; // maple, ginkgo, plane, willow, oak, heart
+  const VARIANTS = 10; // colour states per shape
 
   const P = {
-    density: 240, speed: 3, wind: 26, size: 3, pile: 55, spin: 55,
+    density: 420, speed: 3, wind: 26, size: 3, pile: 55, spin: 55,
     theme: 0, tumble: true, react: true
   };
 
@@ -154,27 +155,110 @@
     }
   }
   const texCache = new Map();
-  function leafTexture(kind, themeIdx){
-    const key = kind + ':' + themeIdx;
+  function hslAdjust(hex, dh, sm, vm){
+    const n = parseInt(hex.slice(1), 16);
+    const r = (n >> 16 & 255) / 255, g2 = (n >> 8 & 255) / 255, b = (n & 255) / 255;
+    const max = Math.max(r, g2, b), min = Math.min(r, g2, b), d = max - min;
+    let h = 0;
+    if (d > 1e-5){
+      if (max === r) h = 60 * (((g2 - b) / d) % 6);
+      else if (max === g2) h = 60 * ((b - r) / d + 2);
+      else h = 60 * ((r - g2) / d + 4);
+    }
+    if (h < 0) h += 360;
+    let sat = max <= 0 ? 0 : d / max, val = max;
+    h = (h + dh + 360) % 360;
+    sat = Math.max(0, Math.min(1, sat * sm));
+    val = Math.max(0, Math.min(1, val * vm));
+    const c = val * sat, x = c * (1 - Math.abs((h / 60) % 2 - 1)), m = val - c;
+    let rr = 0, gg = 0, bb = 0;
+    if (h < 60){ rr = c; gg = x; }
+    else if (h < 120){ rr = x; gg = c; }
+    else if (h < 180){ gg = c; bb = x; }
+    else if (h < 240){ gg = x; bb = c; }
+    else if (h < 300){ rr = x; bb = c; }
+    else { rr = c; bb = x; }
+    const f = (u) => Math.round((u + m) * 255);
+    return 'rgb(' + f(rr) + ',' + f(gg) + ',' + f(bb) + ')';
+  }
+
+  function mulberry(seed){
+    let t = seed >>> 0;
+    return function(){
+      t = (t + 0x6D2B79F5) >>> 0;
+      let x = Math.imul(t ^ (t >>> 15), 1 | t);
+      x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+      return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function variantTones(themeIdx, kind, variant, rnd){
+    const pal = THEMES[themeIdx].pal;
+    const a = pal[kind % pal.length];
+    const b = pal[(kind + 2) % pal.length];
+    let hue = 0, sat = 1, val = 1;
+    switch (variant){
+      case 0: hue = -14; sat = .80; val = 1.03; break;
+      case 1: hue = 0;   sat = 1.00; val = 1.06; break;
+      case 2: hue = 10;  sat = 1.06; val = 1.00; break;
+      case 3: hue = 20;  sat = 1.10; val = .95; break;
+      case 4: hue = -6;  sat = .82; val = .72; break;
+      case 5: hue = 5;   sat = .58; val = .80; break;
+      case 6: hue = 28;  sat = 1.10; val = .84; break;
+      case 7: hue = -20; sat = 1.12; val = .92; break;
+      case 8: hue = 15;  sat = .88; val = .62; break;
+      default: hue = -30; sat = .40; val = 1.18; break;
+    }
+    const jh = rnd() * 8 - 4, js = .94 + rnd() * .12, jv = .94 + rnd() * .12;
+    return {
+      light: hslAdjust(a, hue + jh, sat * js, val * jv),
+      dark:  hslAdjust(b, hue + jh + 6, sat * js * .95, val * jv * .80),
+      patch: hslAdjust(a, hue + jh + 42, .32 + rnd() * .30, .52 + rnd() * .22),
+      burnt: hslAdjust(b, hue + jh + 10, sat * js, val * jv * .55)
+    };
+  }
+
+  function leafTexture(kind, variant, themeIdx){
+    const key = kind + ':' + variant + ':' + themeIdx;
     if (texCache.has(key)) return texCache.get(key);
     const S = 128, c = document.createElement('canvas');
     c.width = c.height = S;
     const g = c.getContext('2d');
+    const rnd = mulberry(0x9E37 + themeIdx * 7919 + (variant * KINDS + kind) * 104729);
+    const tone = variantTones(themeIdx, kind, variant, rnd);
     g.translate(S/2, S/2);
-    const th = THEMES[themeIdx];
+
     const grad = g.createLinearGradient(0, -S/2, 0, S/2);
-    grad.addColorStop(0, th.pal[1]);
-    grad.addColorStop(.55, th.pal[0]);
-    grad.addColorStop(1, th.pal[2]);
+    grad.addColorStop(0, tone.light);
+    grad.addColorStop(.6, tone.dark);
+    grad.addColorStop(1, tone.burnt);
     leafPath(kind, g);
     g.fillStyle = grad;
     g.fill();
-    g.strokeStyle = 'rgba(60,26,6,.35)';
-    g.lineWidth = 2.0;
-    g.stroke();
-    // midrib + side veins
-    g.strokeStyle = th.vein;
-    g.lineWidth = 2.0;
+
+    g.save();
+    leafPath(kind, g);
+    g.clip();
+    const patches = 2 + ((rnd() * 3) | 0);
+    for (let i = 0; i < patches; i++){
+      const pw = 30 + rnd() * 44, ph = 24 + rnd() * 34;
+      const px = (rnd() - .5) * 60, py = (rnd() - .5) * 60;
+      g.beginPath();
+      g.ellipse(px, py, pw / 2, ph / 2, rnd() * 6.28, 0, 6.283);
+      g.fillStyle = tone.patch.replace('rgb(', 'rgba(').replace(')', ',' + (variant === 9 ? .10 : (.14 + rnd() * .18)).toFixed(3) + ')');
+      g.fill();
+    }
+    if (variant >= 4 || rnd() < .3){
+      const spots = 3 + ((rnd() * 7) | 0);
+      for (let i = 0; i < spots; i++){
+        g.beginPath();
+        g.arc((rnd() - .5) * 70, (rnd() - .5) * 70, 1 + rnd() * 2.6, 0, 6.283);
+        g.fillStyle = 'rgba(96,58,26,' + (.14 + rnd() * .28).toFixed(3) + ')';
+        g.fill();
+      }
+    }
+    g.strokeStyle = THEMES[themeIdx].vein;
+    g.lineWidth = 2;
     g.beginPath();
     g.moveTo(0, R0(kind)); g.lineTo(0, -R0(kind) * .82);
     g.stroke();
@@ -187,13 +271,37 @@
       g.lineTo(-18 - i * 2, y + 12);
       g.stroke();
     }
-    // specular sheen
+    if (variant === 5 || variant === 6 || variant === 7 || variant === 8){
+      leafPath(kind, g);
+      g.strokeStyle = 'rgba(60,26,6,.55)';
+      g.lineWidth = 2.4;
+      g.stroke();
+    }
+    g.restore();
+
     const sheen = g.createLinearGradient(-40, -50, 30, 40);
     sheen.addColorStop(0, 'rgba(255,255,255,.22)');
     sheen.addColorStop(.4, 'rgba(255,255,255,0)');
     leafPath(kind, g);
     g.fillStyle = sheen;
     g.fill();
+
+    if (variant !== 9 && rnd() < .62){
+      g.globalCompositeOperation = 'destination-out';
+      const holes = 1 + ((rnd() * 2) | 0);
+      for (let i = 0; i < holes; i++){
+        g.beginPath();
+        g.arc((rnd() - .5) * 56, (rnd() - .5) * 56, 1.6 + rnd() * 3.2, 0, 6.283);
+        g.fill();
+      }
+      g.globalCompositeOperation = 'source-over';
+    }
+
+    leafPath(kind, g);
+    g.strokeStyle = 'rgba(50,24,8,.30)';
+    g.lineWidth = 1.6;
+    g.stroke();
+
     texCache.set(key, c);
     return c;
   }
@@ -222,7 +330,7 @@
     decor.length = 0;
     for (let i = 0; i < Math.min(150, cols); i++){
       decor.push({
-        x: Math.random() * W, kind: (Math.random() * KINDS) | 0,
+        x: Math.random() * W, kind: (Math.random() * KINDS) | 0, variant: (Math.random() * VARIANTS) | 0,
         size: 6 + Math.random() * 9, rot: Math.random() * 6.28,
         off: 0.1 + Math.random() * 0.85, alpha: .55 + Math.random() * .4
       });
@@ -247,7 +355,7 @@
       x: Math.random() * W,
       y: y === undefined ? -30 - Math.random() * 80 : y,
       depth: Math.random(),
-      kind: (Math.random() * KINDS) | 0,
+      kind: (Math.random() * KINDS) | 0, variant: (Math.random() * VARIANTS) | 0,
       size: (10 + P.size * 5) * (0.5 + 1.1 * Math.random()),
       vy: 16 + 30 * Math.random(),
       phase: Math.random() * 6.28,
@@ -329,7 +437,7 @@
   function revive(l){
     l.x = Math.random() * W;
     l.y = -40 - Math.random() * 120;
-    l.kind = (Math.random() * KINDS) | 0;
+    l.kind = (Math.random() * KINDS) | 0; l.variant = (Math.random() * VARIANTS) | 0;
     l.depth = Math.random();
     l.size = (7 + P.size * 4.6) * (0.55 + 1.15 * Math.random());
     l.alpha = 1;
@@ -373,7 +481,7 @@
       const ci = Math.min(cols - 1, Math.max(0, Math.floor(d.x / COLW)));
       const surf = H - pile[ci];
       const y = surf + 2 + d.off * Math.max(0, pile[ci] - 3);
-      const t = leafTexture(d.kind, P.theme);
+      const t = leafTexture(d.kind, d.variant, P.theme);
       const s = d.size;
       ctx.save();
       ctx.translate(d.x, y);
@@ -389,7 +497,7 @@
   function drawLeaves(){
     const sorted = leaves.slice().sort((a, b) => a.depth - b.depth);
     for (const l of sorted){
-      const t = leafTexture(l.kind, P.theme);
+      const t = leafTexture(l.kind, l.variant, P.theme);
       const s = Math.max(16, l.size * (0.7 + 0.6 * l.depth));
       const flip = Math.abs(Math.cos(l.flip));
       ctx.save();

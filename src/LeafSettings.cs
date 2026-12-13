@@ -9,7 +9,7 @@ namespace LeafEffect
     /// </summary>
     public sealed class LeafSettings
     {
-        public int Density = 240;      // leaves per square metre of screen, scaled by area
+        public int Density = 420;      // leaves per square metre of screen, scaled by area
         public int Speed = 3;          // 1..5 fall speed
         public int Sway = 55;          // 0..100 side to side drift amplitude
         public int Wind = 30;          // 0..100 steady wind

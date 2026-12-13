@@ -17,6 +17,9 @@ namespace LeafEffect
         public const int Size = 128;
         public const int KindCount = 6;
         public const int ThemeCount = 5;
+        public const int VariantsPerKind = 10;
+
+        public static int SpriteCount { get { return KindCount * VariantsPerKind; } }
         public const int Maple = 0;
         public const int Ginkgo = 1;
         public const int Plane = 2;
@@ -49,27 +52,30 @@ namespace LeafEffect
             return ThemeNames[theme];
         }
 
-        /// <summary>Returns KindCount premultiplied BGRA buffers for one palette.</summary>
+        /// <summary>Returns SpriteCount premultiplied BGRA buffers for one palette.</summary>
         public static byte[][] Build(int theme)
         {
             if (theme < 0) theme = 0;
             if (theme >= ThemeCount) theme = ThemeCount - 1;
-            byte[][] result = new byte[KindCount][];
-            for (int kind = 0; kind < KindCount; kind++)
+            byte[][] result = new byte[SpriteCount][];
+            for (int sprite = 0; sprite < SpriteCount; sprite++)
             {
-                result[kind] = Render(kind, theme);
+                result[sprite] = Render(sprite, theme);
             }
             return result;
         }
 
-        private static byte[] Render(int kind, int theme)
+        private static byte[] Render(int sprite, int theme)
         {
-            int[] palette = Themes[theme];
-            int light = palette[kind % palette.Length];
-            int dark = palette[(kind + 2) % palette.Length];
-            Color cLight = FromRgb(light);
-            Color cDark = FromRgb(dark);
-            Color vein = Darken(cDark, 0.62f);
+            int kind = sprite % KindCount;
+            int variant = sprite / KindCount;
+            Random rng = new Random(0x9E37 + theme * 7919 + sprite * 104729);
+
+            Color cLight;
+            Color cDark;
+            Color patch;
+            VariantColors(theme, kind, variant, rng, out cLight, out cDark, out patch);
+            Color vein = Darken(cDark, 0.58f);
 
             using (Bitmap bmp = new Bitmap(Size, Size, PixelFormat.Format32bppArgb))
             {
@@ -90,19 +96,65 @@ namespace LeafEffect
                         RectangleF bounds = body.GetBounds();
                         using (LinearGradientBrush fill = new LinearGradientBrush(
                             new PointF(bounds.Left, bounds.Top), new PointF(bounds.Right, bounds.Bottom),
-                            Lighten(cLight, 1.12f), cDark))
+                            Lighten(cLight, 1.10f), cDark))
                         {
                             g.FillPath(fill, body);
                         }
 
-                        DrawVeins(g, kind, bounds, vein);
+                        // Everything below is clipped to the leaf silhouette so colour
+                        // break-up never leaks outside the outline.
+                        g.SetClip(body, CombineMode.Replace);
 
-                        using (Pen rim = new Pen(Color.FromArgb(90, Lighten(cLight, 1.35f)), Math.Max(1f, Size * 0.012f)))
+                        // Large uneven colour patches: half-turned leaves are two-tone
+                        // (green core, yellow edge) and sunburnt ones show orange blotches.
+                        int patchCount = 2 + rng.Next(3);
+                        for (int i = 0; i < patchCount; i++)
                         {
-                            g.DrawPath(rim, body);
+                            float pw = bounds.Width * (0.22f + (float)rng.NextDouble() * 0.34f);
+                            float ph = bounds.Height * (0.20f + (float)rng.NextDouble() * 0.30f);
+                            float px = bounds.Left + (float)rng.NextDouble() * (bounds.Width - pw * 0.6f) - pw * 0.2f;
+                            float py = bounds.Top + (float)rng.NextDouble() * (bounds.Height - ph * 0.6f) - ph * 0.2f;
+                            int pa = variant == 9 ? 24 : 34 + rng.Next(46);
+                            using (GraphicsPath pp = new GraphicsPath())
+                            using (SolidBrush pb = new SolidBrush(Color.FromArgb(pa, patch)))
+                            {
+                                pp.AddEllipse(px, py, pw, ph);
+                                g.FillPath(pb, pp);
+                            }
                         }
 
-                        // A soft sheen on the upper third: leaves are waxy, not matte.
+                        // Rust spots / mould freckles on the older leaves.
+                        if (variant >= 4 || rng.NextDouble() < 0.30)
+                        {
+                            int spots = 3 + rng.Next(7);
+                            for (int i = 0; i < spots; i++)
+                            {
+                                float sr = Size * (0.007f + (float)rng.NextDouble() * 0.020f);
+                                float sx = bounds.Left + (float)rng.NextDouble() * bounds.Width;
+                                float sy = bounds.Top + (float)rng.NextDouble() * bounds.Height;
+                                int sa = 36 + rng.Next(74);
+                                using (SolidBrush sb = new SolidBrush(Color.FromArgb(sa, 96, 58, 26)))
+                                {
+                                    g.FillEllipse(sb, sx - sr, sy - sr, sr * 2f, sr * 2f);
+                                }
+                            }
+                        }
+
+                        // A crease or two where the blade has started to fold.
+                        if (variant == 4 || variant == 6 || variant == 8)
+                        {
+                            using (Pen crease = new Pen(Color.FromArgb(44 + rng.Next(34), Darken(cDark, 0.48f)), Math.Max(1f, Size * 0.007f)))
+                            {
+                                float x1 = bounds.Left + bounds.Width * (0.18f + (float)rng.NextDouble() * 0.34f);
+                                float y1 = bounds.Top + bounds.Height * 0.08f;
+                                float x2 = bounds.Left + bounds.Width * (0.46f + (float)rng.NextDouble() * 0.34f);
+                                float y2 = bounds.Bottom - bounds.Height * (0.08f + (float)rng.NextDouble() * 0.26f);
+                                g.DrawLine(crease, x1, y1, x2, y2);
+                            }
+                        }
+
+                        DrawVeins(g, kind, bounds, vein);
+
                         using (GraphicsPath sheen = new GraphicsPath())
                         {
                             RectangleF sb = new RectangleF(
@@ -116,15 +168,43 @@ namespace LeafEffect
                                 g.FillPath(gloss, sheen);
                             }
                         }
+
+                        // Scorched rim on the dry/curled states.
+                        if (variant == 5 || variant == 6 || variant == 7 || variant == 8)
+                        {
+                            using (Pen rim = new Pen(Color.FromArgb(96 + rng.Next(56), Darken(cDark, 0.42f)), Math.Max(1.2f, Size * 0.020f)))
+                            {
+                                g.DrawPath(rim, body);
+                            }
+                        }
+
+                        g.ResetClip();
+
+                        // Insect holes: punch transparency straight through the sprite.
+                        if (variant != 9 && rng.NextDouble() < 0.62)
+                        {
+                            PointF[] pts = body.PathPoints;
+                            if (pts != null && pts.Length > 0)
+                            {
+                                g.CompositingMode = CompositingMode.SourceCopy;
+                                int holes = 1 + rng.Next(2);
+                                for (int i = 0; i < holes; i++)
+                                {
+                                    PointF c = pts[rng.Next(pts.Length)];
+                                    float hr = Size * (0.020f + (float)rng.NextDouble() * 0.030f);
+                                    using (SolidBrush clear = new SolidBrush(Color.Transparent))
+                                    {
+                                        g.FillEllipse(clear, c.X - hr, c.Y - hr, hr * 2f, hr * 2f);
+                                    }
+                                }
+                                g.CompositingMode = CompositingMode.SourceOver;
+                            }
+                        }
                     }
                 }
                 return ToPremultiplied(bmp);
             }
         }
-
-        // ------------------------------------------------------------------
-        // Species outlines
-        // ------------------------------------------------------------------
 
         private static GraphicsPath BuildBody(int kind)
         {
@@ -322,13 +402,13 @@ namespace LeafEffect
                     g.Clear(Color.Transparent);
                     Random rng = new Random(0x5EAF + theme * 131);
                     int[] pal = Themes[theme];
-                    for (int i = 0; i < 70; i++)
+                    for (int i = 0; i < 26; i++)
                     {
                         int kind = rng.Next(KindCount);
                         float size = 6f + (float)rng.NextDouble() * 8f;
                         float ang = (float)(rng.NextDouble() * 360.0);
                         float x = (float)(rng.NextDouble() * width);
-                        float y = height * 0.12f + (float)(rng.NextDouble() * height * 0.86f);
+                        float y = height * (0.30f + (float)rng.NextDouble() * 0.68f);
                         float s = size / Size;
                         using (GraphicsPath path = BuildBody(kind))
                         using (Matrix m = new Matrix())
@@ -338,10 +418,23 @@ namespace LeafEffect
                             m.Rotate(ang, MatrixOrder.Append);
                             m.Translate(x, y, MatrixOrder.Append);
                             path.Transform(m);
-                            Color c = (i % 11 == 0) ? Darken(FromRgb(pal[3]), 0.72f) : FromRgb(pal[rng.Next(pal.Length)]);
-                            using (SolidBrush br = new SolidBrush(Color.FromArgb(238, c.R, c.G, c.B)))
+                            int variant = rng.Next(VariantsPerKind);
+                            Color light;
+                            Color dark;
+                            Color blotch;
+                            VariantColors(theme, kind, variant, rng, out light, out dark, out blotch);
+                            Color c = rng.Next(5) == 0 ? dark : light;
+                            using (SolidBrush br = new SolidBrush(Color.FromArgb(186, c.R, c.G, c.B)))
                             {
                                 g.FillPath(br, path);
+                            }
+                            if (rng.NextDouble() < 0.22)
+                            {
+                                float br2 = size * 0.26f;
+                                using (SolidBrush sb = new SolidBrush(Color.FromArgb(64, 88, 54, 26)))
+                                {
+                                    g.FillEllipse(sb, x - br2, y - br2, br2 * 2f, br2 * 2f);
+                                }
                             }
                         }
                     }
@@ -353,6 +446,92 @@ namespace LeafEffect
                 return null;
             }
         }
+        private static void VariantColors(int theme, int kind, int variant, Random rng,
+            out Color light, out Color dark, out Color patch)
+        {
+            int[] palette = Themes[theme];
+            Color a = FromRgb(palette[kind % palette.Length]);
+            Color b = FromRgb(palette[(kind + 2) % palette.Length]);
+
+            float hue = 0f;
+            float sat = 1f;
+            float val = 1f;
+            switch (variant)
+            {
+                case 0: hue = -14f; sat = 0.80f; val = 1.03f; break;   // not fully turned: green core
+                case 1: hue = 0f; sat = 1.00f; val = 1.06f; break;     // golden
+                case 2: hue = 10f; sat = 1.06f; val = 1.00f; break;    // amber
+                case 3: hue = 20f; sat = 1.10f; val = 0.95f; break;    // maple orange-red
+                case 4: hue = -6f; sat = 0.82f; val = 0.72f; break;    // faded
+                case 5: hue = 5f; sat = 0.58f; val = 0.80f; break;     // mottled brown
+                case 6: hue = 28f; sat = 1.10f; val = 0.84f; break;    // deep red-brown
+                case 7: hue = -20f; sat = 1.12f; val = 0.92f; break;   // shaded green
+                case 8: hue = 15f; sat = 0.88f; val = 0.62f; break;    // scorched, dark
+                default: hue = -30f; sat = 0.40f; val = 1.18f; break;  // frosted, pale
+            }
+
+            float jh = (float)(rng.NextDouble() * 8.0 - 4.0);
+            float js = 0.94f + (float)rng.NextDouble() * 0.12f;
+            float jv = 0.94f + (float)rng.NextDouble() * 0.12f;
+
+            Color baseCol = ShiftHsv(a, hue + jh, sat * js, val * jv);
+            light = Lighten(baseCol, 1.08f);
+            dark = ShiftHsv(b, hue + jh + 6f, sat * js * 0.95f, val * jv * 0.80f);
+            patch = ShiftHsv(a, hue + jh + 42f, 0.32f + (float)rng.NextDouble() * 0.30f, 0.52f + (float)rng.NextDouble() * 0.22f);
+        }
+
+        private static Color ShiftHsv(Color c, float hueDeg, float satMul, float valMul)
+        {
+            float h;
+            float s;
+            float v;
+            ColorToHsv(c, out h, out s, out v);
+            h = (h + hueDeg + 360f) % 360f;
+            s = Math.Max(0f, Math.Min(1f, s * satMul));
+            v = Math.Max(0f, Math.Min(1f, v * valMul));
+            return HsvToColor(h, s, v);
+        }
+
+        private static void ColorToHsv(Color c, out float h, out float s, out float v)
+        {
+            float r = c.R / 255f;
+            float g = c.G / 255f;
+            float b = c.B / 255f;
+            float max = Math.Max(r, Math.Max(g, b));
+            float min = Math.Min(r, Math.Min(g, b));
+            float d = max - min;
+            h = 0f;
+            if (d > 0.00001f)
+            {
+                if (max == r) h = 60f * (((g - b) / d) % 6f);
+                else if (max == g) h = 60f * (((b - r) / d) + 2f);
+                else h = 60f * (((r - g) / d) + 4f);
+            }
+            if (h < 0f) h += 360f;
+            s = max <= 0f ? 0f : d / max;
+            v = max;
+        }
+
+        private static Color HsvToColor(float h, float s, float v)
+        {
+            float c = v * s;
+            float x = c * (1f - Math.Abs(((h / 60f) % 2f) - 1f));
+            float m = v - c;
+            float r = 0f;
+            float g = 0f;
+            float b = 0f;
+            if (h < 60f) { r = c; g = x; }
+            else if (h < 120f) { r = x; g = c; }
+            else if (h < 180f) { g = c; b = x; }
+            else if (h < 240f) { g = x; b = c; }
+            else if (h < 300f) { r = x; b = c; }
+            else { r = c; b = x; }
+            return Color.FromArgb(
+                (int)Math.Round((r + m) * 255f),
+                (int)Math.Round((g + m) * 255f),
+                (int)Math.Round((b + m) * 255f));
+        }
+
         private static byte[] ToPremultiplied(Bitmap bmp)
         {
             int w = bmp.Width;

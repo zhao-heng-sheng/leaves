@@ -104,7 +104,7 @@ namespace LeafEffect
                 for (int i = 0; i < LeafCount; i++)
                 {
                     Leaf l = Leaves[i];
-                    l.Kind = rng.RangeI(0, LeafTextures.KindCount);
+                    l.Kind = rng.RangeI(0, LeafTextures.SpriteCount);
                     Leaves[i] = l;
                 }
             }
@@ -151,7 +151,7 @@ namespace LeafEffect
             l.Flip = rng.Range(0.0, Math.PI * 2.0);
             l.FlipV = rng.Range(0.4, 1.6) * (rng.Chance(0.5) ? 1.0 : -1.0);
             l.Phase = rng.Range(0.0, Math.PI * 2.0);
-            l.Kind = rng.RangeI(0, LeafTextures.KindCount);
+            l.Kind = rng.RangeI(0, LeafTextures.SpriteCount);
             l.Alpha = 1.0;
             l.Active = true;
             l.Settling = false;
@@ -316,10 +316,10 @@ namespace LeafEffect
         private void RaisePile(int idx, double mass)
         {
             double cap = PileTarget * 0.85;
-            double add = Math.Min(mass, 1.4);
+            double add = Math.Min(mass, 0.9);
             PileH[idx] = Math.Min(cap, PileH[idx] + add);
-            if (idx > 0) PileH[idx - 1] = Math.Min(cap, PileH[idx - 1] + add * 0.35);
-            if (idx + 1 < PileCount) PileH[idx + 1] = Math.Min(cap, PileH[idx + 1] + add * 0.35);
+            if (idx > 0) PileH[idx - 1] = Math.Min(cap, PileH[idx - 1] + add * 0.55);
+            if (idx + 1 < PileCount) PileH[idx + 1] = Math.Min(cap, PileH[idx + 1] + add * 0.55);
         }
 
         private void KickLeaf(double x, double y)
@@ -346,7 +346,7 @@ namespace LeafEffect
         private void UpdatePile(double dt)
         {
             if (PileCount < 3) return;
-            double relax = Math.Min(0.5, dt * 6.0);
+            double relax = Math.Min(0.35, dt * 6.0);
             double drain = Math.Min(1.0, dt * 0.30);
             for (int i = 0; i < PileCount; i++)
             {
@@ -357,6 +357,10 @@ namespace LeafEffect
                 PileV[i] *= 0.90;
                 PileH[i] += PileV[i];
                 PileH[i] *= (1.0 - 0.004 * drain);
+                // Ceiling drifts column to column so a full drift keeps soft dunes
+                // instead of a dead-flat plateau.
+                double ceiling = PileTarget * (0.72 + 0.13 * Math.Sin(i * 0.37 + 1.1) + 0.08 * Math.Sin(i * 0.13 + 3.3));
+                if (PileH[i] > ceiling) PileH[i] = ceiling;
                 if (PileH[i] < 0.0) PileH[i] = 0.0;
             }
             PileH[0] *= 0.94;

@@ -125,7 +125,7 @@ namespace LeafEffect
         private void CreateBrushes()
         {
             D2D1.DeviceContext ctx = gpu.Context;
-            pileEdge = new D2D1.SolidColorBrush(ctx, new Color4(0.95f, 0.78f, 0.45f, 1f)) { Opacity = 0.42f };
+            pileEdge = new D2D1.SolidColorBrush(ctx, new Color4(0.95f, 0.78f, 0.45f, 1f)) { Opacity = 0.26f };
             pileShade = new D2D1.SolidColorBrush(ctx, new Color4(0.16f, 0.10f, 0.06f, 1f)) { Opacity = 0.22f };
             cursorDot = new D2D1.SolidColorBrush(ctx, new Color4(1f, 0.96f, 0.86f, 1f)) { Opacity = 0.30f };
             cursorRing = new D2D1.SolidColorBrush(ctx, new Color4(1f, 0.96f, 0.86f, 1f)) { Opacity = 0.12f };
@@ -156,11 +156,11 @@ namespace LeafEffect
             Color bottom = LeafTextures.ThemeColor(theme, 0);
             D2D1.GradientStop[] stops = new D2D1.GradientStop[3];
             stops[0].Position = 0f;
-            stops[0].Color = new Color4(top.R / 255f, top.G / 255f, top.B / 255f, 0.80f);
+            stops[0].Color = new Color4(top.R / 255f, top.G / 255f, top.B / 255f, 0.50f);
             stops[1].Position = 0.45f;
-            stops[1].Color = new Color4(bottom.R / 255f, bottom.G / 255f, bottom.B / 255f, 0.88f);
+            stops[1].Color = new Color4(bottom.R / 255f, bottom.G / 255f, bottom.B / 255f, 0.55f);
             stops[2].Position = 1f;
-            stops[2].Color = new Color4(bottom.R / 255f * 0.50f, bottom.G / 255f * 0.50f, bottom.B / 255f * 0.50f, 0.93f);
+            stops[2].Color = new Color4(bottom.R / 255f * 0.50f, bottom.G / 255f * 0.50f, bottom.B / 255f * 0.50f, 0.60f);
             pileStops = new D2D1.GradientStopCollection(gpu.Context, stops, D2D1.Gamma.StandardRgb, D2D1.ExtendMode.Clamp);
             D2D1.LinearGradientBrushProperties props = new D2D1.LinearGradientBrushProperties();
             props.StartPoint = new RawVector2(0f, 0f);
@@ -168,8 +168,8 @@ namespace LeafEffect
             pileFill = new D2D1.LinearGradientBrush(gpu.Context, props, pileStops);
 
             if (pileDeco != null) { pileDeco.Dispose(); pileDeco = null; }
-            byte[] decoRaw = LeafTextures.PileDeco(theme, 512, 56);
-            if (decoRaw != null) pileDeco = gpu.CreateSpriteBitmap(decoRaw, 512, 56);
+            byte[] decoRaw = LeafTextures.PileDeco(theme, 256, 34);
+            if (decoRaw != null) pileDeco = gpu.CreateSpriteBitmap(decoRaw, 256, 34);
         }
 
         private void BuildDecos()
@@ -186,7 +186,7 @@ namespace LeafEffect
                 d.Size = rng.Range(6.0, 15.0);
                 d.Rot = rng.Range(0.0, Math.PI * 2.0);
                 d.Alpha = rng.Range(0.55, 0.95);
-                d.Kind = rng.RangeI(0, LeafTextures.KindCount);
+                d.Kind = rng.RangeI(0, LeafTextures.SpriteCount);
                 decos[i] = d;
             }
         }
@@ -290,8 +290,14 @@ namespace LeafEffect
                 sink.BeginFigure(new RawVector2(0, (float)Engine.PileSurfaceAt(0)), D2D1.FigureBegin.Filled);
                 for (double x = LeafEngine.PileStep; x < dipWidth; x += LeafEngine.PileStep)
                 {
-                    float fluff = (float)(Math.Sin(x * 0.41) * 0.65 + Math.Sin(x * 0.13 + 1.7) * 0.95 + Math.Sin(x * 0.87 + 0.4) * 0.35);
-                    sink.AddLine(new RawVector2((float)x, (float)Engine.PileSurfaceAt(x) + fluff));
+                    // Three-tap blur: the height field is simulated at 8 DIP resolution and
+                    // a raw sample would show as sharp spikes along the drift's crest.
+                    double y0 = Engine.PileSurfaceAt(Math.Max(0.0, x - LeafEngine.PileStep));
+                    double y1 = Engine.PileSurfaceAt(x);
+                    double y2 = Engine.PileSurfaceAt(Math.Min(dipWidth, x + LeafEngine.PileStep));
+                    float smooth = (float)((y0 + 2.0 * y1 + y2) * 0.25);
+                    float fluff = (float)(Math.Sin(x * 0.41) * 0.55 + Math.Sin(x * 0.13 + 1.7) * 0.85 + Math.Sin(x * 0.87 + 0.4) * 0.30);
+                    sink.AddLine(new RawVector2((float)x, smooth + fluff));
                 }
                 sink.AddLine(new RawVector2(dipWidth, (float)Engine.PileSurfaceAt(dipWidth)));
                 sink.AddLine(new RawVector2(dipWidth, dipHeight));
@@ -313,11 +319,26 @@ namespace LeafEffect
 
             if (pileDeco != null)
             {
-                float pileH = Math.Max(2f, (float)Engine.PileTarget);
-                float topY = (float)Engine.PileSurfaceAt(dipWidth * 0.5) - 4f;
-                float h = Math.Min(56f, (float)Engine.PileTarget * 0.95f + 12f);
-                ctx.DrawBitmap(pileDeco, new RectangleF(0, topY, dipWidth, h), 0.95f,
-                    D2D1.BitmapInterpolationMode.Linear);
+                // One 256x44 scatter tile per 256 DIP, each following the local crest,
+                // so the drift surface is loose leaves rather than one stretched strip.
+                int tiles = Math.Max(1, (int)Math.Ceiling(dipWidth / 256.0));
+                float tw = (float)(dipWidth / tiles);
+                for (int i = 0; i < tiles; i++)
+                {
+                    float x0 = (float)(i * dipWidth / tiles);
+                    double mid = x0 + tw * 0.5;
+                    float topY = (float)Engine.PileSurfaceAt(mid) - 3f;
+                    float h = Math.Min(34f, (float)Engine.PileTarget * 0.95f + 8f);
+                    ctx.DrawBitmap(pileDeco, new RectangleF(x0, topY, tw, h), 0.92f,
+                        D2D1.BitmapInterpolationMode.Linear);
+                    // A second, fainter layer just below the crest softens the step
+                    // between the loose surface leaves and the solid body of the drift.
+                    if (Engine.PileTarget > 30.0)
+                    {
+                        ctx.DrawBitmap(pileDeco, new RectangleF(x0 + 17f, topY + 20f, tw, h), 0.52f,
+                            D2D1.BitmapInterpolationMode.Linear);
+                    }
+                }
             }
             ctx.Transform = new RawMatrix3x2(1, 0, 0, 1, 0, 0);
         }
